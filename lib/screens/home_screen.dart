@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter_staggered_animations/flutter_staggered_animations.dart';
+import 'package:shimmer/shimmer.dart';
 import '../models/candidate.dart';
 import '../services/api_service.dart';
 import '../widgets/candidate_card.dart';
@@ -17,9 +20,7 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Candidate> _allCandidates = [];
   List<Candidate> _filteredCandidates = [];
   bool _isLoading = true;
-
-  // Key to access SavedScreen state (using the public SavedScreenState)
-  final GlobalKey<SavedScreenState> _savedScreenKey = GlobalKey<SavedScreenState>();
+  final RefreshIndicatorKey = GlobalKey<RefreshIndicatorState>();
 
   // Filter variables
   String _selectedCategory = "All";
@@ -37,12 +38,10 @@ class _HomeScreenState extends State<HomeScreen> {
     "BANGLADESH", "INDIA", "ETHIOPIA", "KENYA", "UGANDA"
   ];
 
-  // Method to switch to Saved tab and refresh
+  final GlobalKey<SavedScreenState> _savedScreenKey = GlobalKey<SavedScreenState>();
+
   void _switchToSavedTab() {
-    setState(() {
-      _currentIndex = 1;
-    });
-    // Refresh saved screen after navigation
+    setState(() => _currentIndex = 1);
     Future.delayed(Duration(milliseconds: 150), () {
       _savedScreenKey.currentState?.refreshSaved();
     });
@@ -64,91 +63,85 @@ class _HomeScreenState extends State<HomeScreen> {
         _filteredCandidates = candidates;
         _isLoading = false;
       });
-      
-      Set<String> uniqueCountries = {};
-      for (var c in candidates) {
-        uniqueCountries.add(c.nationality.toUpperCase().trim());
-      }
-      print("Available countries in API: $uniqueCountries");
-      
     } catch (e) {
       setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Error: $e"), backgroundColor: Colors.red),
-      );
+      _showToast("Error: $e");
     }
   }
 
-  void _applyFilters() {
-    setState(() {
-      _filteredCandidates = _allCandidates.where((candidate) {
-        // 1. Search filter
-        if (_searchQuery.isNotEmpty) {
-          if (!candidate.name.toLowerCase().contains(_searchQuery.toLowerCase())) {
-            return false;
-          }
-        }
-        
-        // 2. Category filter
-        if (_selectedCategory != "All") {
-          if (candidate.category != _selectedCategory) {
-            return false;
-          }
-        }
-        
-        // 3. Country filter
-        if (_selectedCountry != "All") {
-          String candidateCountry = candidate.nationality.toUpperCase().trim();
-          String selectedCountryUpper = _selectedCountry.toUpperCase().trim();
-          
-          if (candidateCountry != selectedCountryUpper) {
-            return false;
-          }
-        }
-        
-        // 4. Returned Only filter
-        if (_showReturnedOnly) {
-          if (candidate.workerType != "Returned Housemaids") {
-            return false;
-          }
-        }
-        
-        return true;
-      }).toList();
-    });
+  Future<void> _refreshCandidates() async {
+    try {
+      final candidates = await _api.fetchTalents();
+      setState(() {
+        _allCandidates = candidates;
+        _filteredCandidates = candidates;
+      });
+      _showToast("Refreshed successfully");
+    } catch (e) {
+      _showToast("Error refreshing");
+    }
   }
 
-  void _onCategoryChanged(String? value) {
-    _selectedCategory = value ?? "All";
-    _applyFilters();
+  void _showToast(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.teal,
+        duration: Duration(seconds: 1),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    // Haptic feedback for iOS
+    HapticFeedback.lightImpact();
   }
 
-  void _onCountryChanged(String? value) {
-    _selectedCountry = value ?? "All";
-    _applyFilters();
+  void _openFilterSheet() {
+    showModalBottomSheet(
+      context: context,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setStateSheet) {
+          return Container(
+            padding: EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text("Filters", style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                SizedBox(height: 20),
+                _buildBottomSheetDropdown(_categories, _selectedCategory, (val) {
+                  setStateSheet(() => _selectedCategory = val ?? "All");
+                  _onCategoryChanged(val);
+                }, "Category"),
+                SizedBox(height: 15),
+                _buildBottomSheetDropdown(_countries, _selectedCountry, (val) {
+                  setStateSheet(() => _selectedCountry = val ?? "All");
+                  _onCountryChanged(val);
+                }, "Country"),
+                SizedBox(height: 15),
+                SwitchListTile(
+                  title: Text("Returned Housemaids only"),
+                  value: _showReturnedOnly,
+                  onChanged: (val) {
+                    setStateSheet(() => _showReturnedOnly = val);
+                    _onReturnedOnlyChanged(val);
+                  },
+                  activeColor: Colors.teal,
+                ),
+                SizedBox(height: 20),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text("Apply Filters"),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, minimumSize: Size(double.infinity, 45)),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 
-  void _onSearchChanged(String value) {
-    _searchQuery = value;
-    _applyFilters();
-  }
-
-  void _onReturnedOnlyChanged(bool value) {
-    _showReturnedOnly = value;
-    _applyFilters();
-  }
-
-  void _clearAllFilters() {
-    setState(() {
-      _selectedCategory = "All";
-      _selectedCountry = "All";
-      _showReturnedOnly = false;
-      _searchQuery = "";
-    });
-    _applyFilters();
-  }
-
-  Widget _buildDropdown(List<String> items, String selectedValue, Function(String?) onChanged, String label) {
+  Widget _buildBottomSheetDropdown(List<String> items, String selectedValue, Function(String?) onChanged, String label) {
     return DropdownButtonFormField<String>(
       value: selectedValue,
       items: items.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
@@ -162,6 +155,34 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _applyFilters() {
+    setState(() {
+      _filteredCandidates = _allCandidates.where((candidate) {
+        if (_searchQuery.isNotEmpty && !candidate.name.toLowerCase().contains(_searchQuery.toLowerCase())) return false;
+        if (_selectedCategory != "All" && candidate.category != _selectedCategory) return false;
+        if (_selectedCountry != "All") {
+          if (candidate.nationality.toUpperCase().trim() != _selectedCountry.toUpperCase().trim()) return false;
+        }
+        if (_showReturnedOnly && candidate.workerType != "Returned Housemaids") return false;
+        return true;
+      }).toList();
+    });
+  }
+
+  void _onCategoryChanged(String? value) { _selectedCategory = value ?? "All"; _applyFilters(); }
+  void _onCountryChanged(String? value) { _selectedCountry = value ?? "All"; _applyFilters(); }
+  void _onSearchChanged(String value) { _searchQuery = value; _applyFilters(); }
+  void _onReturnedOnlyChanged(bool value) { _showReturnedOnly = value; _applyFilters(); }
+  void _clearAllFilters() {
+    setState(() {
+      _selectedCategory = "All";
+      _selectedCountry = "All";
+      _showReturnedOnly = false;
+      _searchQuery = "";
+    });
+    _applyFilters();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -173,20 +194,9 @@ class _HomeScreenState extends State<HomeScreen> {
               imageUrl: "https://raw.githubusercontent.com/AshiLara2007/ZOD-Photos/main/ZOD%20LOGO%20(1).png",
               height: 35,
               width: 35,
-              imageBuilder: (context, imageProvider) => CircleAvatar(
-                backgroundImage: imageProvider,
-                radius: 17.5,
-              ),
-              placeholder: (context, url) => CircleAvatar(
-                radius: 17.5,
-                backgroundColor: Colors.white,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-              errorWidget: (context, url, error) => CircleAvatar(
-                radius: 17.5,
-                backgroundColor: Colors.white,
-                child: Icon(Icons.error, size: 20),
-              ),
+              imageBuilder: (context, imageProvider) => CircleAvatar(backgroundImage: imageProvider, radius: 17.5),
+              placeholder: (context, url) => CircleAvatar(radius: 17.5, backgroundColor: Colors.white, child: CircularProgressIndicator(strokeWidth: 2)),
+              errorWidget: (context, url, error) => CircleAvatar(radius: 17.5, backgroundColor: Colors.white, child: Icon(Icons.error, size: 20)),
             ),
             SizedBox(width: 10),
             Text("ZOD Manpower", style: TextStyle(fontWeight: FontWeight.bold)),
@@ -195,119 +205,54 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: Colors.teal,
         elevation: 0,
         centerTitle: true,
-        flexibleSpace: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(colors: [Colors.teal.shade700, Colors.teal.shade400]),
-          ),
-        ),
+        actions: [
+          IconButton(icon: Icon(Icons.filter_list), onPressed: _openFilterSheet),
+        ],
+        flexibleSpace: Container(decoration: BoxDecoration(gradient: LinearGradient(colors: [Colors.teal.shade700, Colors.teal.shade400]))),
       ),
       body: IndexedStack(
         index: _currentIndex,
         children: [
-          // Home Content (index 0)
-          Column(
-            children: [
-              Container(
-                padding: EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  boxShadow: [BoxShadow(color: Colors.grey.shade200, blurRadius: 4)],
-                ),
-                child: TextField(
-                  decoration: InputDecoration(
-                    hintText: "Search by name...",
-                    prefixIcon: Icon(Icons.search, color: Colors.teal),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: Icon(Icons.clear, color: Colors.grey),
-                            onPressed: () {
-                              _searchQuery = "";
-                              _applyFilters();
-                            },
-                          )
-                        : null,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none),
-                    filled: true,
-                    fillColor: Colors.grey.shade100,
+          RefreshIndicator(
+            key: RefreshIndicatorKey,
+            onRefresh: _refreshCandidates,
+            child: Column(
+              children: [
+                Container(
+                  padding: EdgeInsets.all(12),
+                  child: TextField(
+                    decoration: InputDecoration(
+                      hintText: "Search by name...",
+                      prefixIcon: Icon(Icons.search, color: Colors.teal),
+                      suffixIcon: _searchQuery.isNotEmpty ? IconButton(icon: Icon(Icons.clear), onPressed: _clearAllFilters) : null,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: BorderSide.none),
+                      filled: true,
+                      fillColor: Colors.grey.shade100,
+                    ),
+                    onChanged: _onSearchChanged,
                   ),
-                  onChanged: _onSearchChanged,
                 ),
-              ),
-              Expanded(
-                child: _isLoading
-                    ? Center(child: CircularProgressIndicator(color: Colors.teal))
-                    : SingleChildScrollView(
-                        child: Column(
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                              child: _buildDropdown(_categories, _selectedCategory, _onCategoryChanged, "Category"),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                              child: _buildDropdown(_countries, _selectedCountry, _onCountryChanged, "Country"),
-                            ),
-                            SwitchListTile(
-                              title: Text("Returned Housemaids only", style: TextStyle(fontWeight: FontWeight.w500)),
-                              value: _showReturnedOnly,
-                              onChanged: _onReturnedOnlyChanged,
-                              activeColor: Colors.teal,
-                              secondary: Icon(
-                                _showReturnedOnly ? Icons.check_circle : Icons.circle_outlined,
-                                color: Colors.teal,
+                Expanded(
+                  child: _isLoading
+                      ? _buildShimmerLoading()
+                      : _filteredCandidates.isEmpty
+                          ? Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.search_off, size: 80, color: Colors.grey), Text("No candidates found", style: TextStyle(fontSize: 18))]))
+                          : AnimationLimiter(
+                              child: ListView.builder(
+                                padding: EdgeInsets.all(12),
+                                itemCount: _filteredCandidates.length,
+                                itemBuilder: (ctx, i) => AnimationConfiguration.staggeredList(
+                                  position: i,
+                                  duration: Duration(milliseconds: 500),
+                                  child: SlideAnimation(verticalOffset: 50, child: FadeInAnimation(child: CandidateCard(candidate: _filteredCandidates[i], onSavedCallback: _switchToSavedTab))),
+                                ),
                               ),
                             ),
-                            Divider(height: 20, thickness: 1, color: Colors.grey.shade200),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    "📊 ${_filteredCandidates.length} candidates found",
-                                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
-                                  ),
-                                  if (_selectedCategory != "All" || _selectedCountry != "All" || _showReturnedOnly || _searchQuery.isNotEmpty)
-                                    TextButton(
-                                      onPressed: _clearAllFilters,
-                                      child: Text("Clear All", style: TextStyle(color: Colors.teal)),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            _filteredCandidates.isEmpty
-                                ? Container(
-                                    padding: EdgeInsets.all(50),
-                                    child: Column(
-                                      children: [
-                                        Icon(Icons.search_off, size: 80, color: Colors.grey),
-                                        SizedBox(height: 16),
-                                        Text("No candidates found", style: TextStyle(fontSize: 18, color: Colors.grey)),
-                                        Text("Try changing your filters", style: TextStyle(fontSize: 14, color: Colors.grey.shade500)),
-                                      ],
-                                    ),
-                                  )
-                                : ListView.builder(
-                                    shrinkWrap: true,
-                                    physics: NeverScrollableScrollPhysics(),
-                                    itemCount: _filteredCandidates.length,
-                                    itemBuilder: (ctx, i) {
-                                      return CandidateCard(
-                                        candidate: _filteredCandidates[i],
-                                        onSavedCallback: _switchToSavedTab,
-                                      );
-                                    },
-                                  ),
-                            SizedBox(height: 20),
-                          ],
-                        ),
-                      ),
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
-          // Saved Screen (index 1)
           SavedScreen(key: _savedScreenKey),
-          // Settings Screen (index 2)
           SettingsScreen(),
         ],
       ),
@@ -321,6 +266,17 @@ class _HomeScreenState extends State<HomeScreen> {
           BottomNavigationBarItem(icon: Icon(Icons.favorite), label: "Saved"),
           BottomNavigationBarItem(icon: Icon(Icons.settings), label: "Settings"),
         ],
+      ),
+    );
+  }
+
+  Widget _buildShimmerLoading() {
+    return ListView.builder(
+      itemCount: 6,
+      itemBuilder: (_, __) => Shimmer.fromColors(
+        baseColor: Colors.grey.shade300,
+        highlightColor: Colors.grey.shade100,
+        child: Card(margin: EdgeInsets.all(12), child: Container(height: 100)),
       ),
     );
   }
